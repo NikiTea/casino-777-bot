@@ -14,6 +14,7 @@ import { Bot, webhookCallback, InlineKeyboard } from "grammy";
 export interface Env {
   BOT_TOKEN: string;
   STATE: KVNamespace;
+  ADMIN_SECRET?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -512,6 +513,40 @@ function getHandler(env: Env) {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    // Одноразовая админ-настройка вебхука (закрыта секретом из env).
+    if (url.pathname === "/admin/setwebhook" && request.method === "GET") {
+      if (!env.ADMIN_SECRET || url.searchParams.get("key") !== env.ADMIN_SECRET) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      const target = `https://api.telegram.org/bot${env.BOT_TOKEN}/setWebhook?url=${encodeURIComponent("https://casino-777.nikitea.workers.dev")}&drop_pending_updates=true`;
+      const r = await fetch(target);
+      return new Response(await r.text(), { headers: { "Content-Type": "application/json" } });
+    }
+    if (url.pathname === "/admin/webhookinfo" && request.method === "GET") {
+      if (!env.ADMIN_SECRET || url.searchParams.get("key") !== env.ADMIN_SECRET) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getWebhookInfo`);
+      return new Response(await r.text(), { headers: { "Content-Type": "application/json" } });
+    }
+    if (url.pathname === "/admin/setcommands" && request.method === "GET") {
+      if (!env.ADMIN_SECRET || url.searchParams.get("key") !== env.ADMIN_SECRET) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      const commands = [
+        { command: "start", description: "Главное меню" },
+        { command: "help", description: "Как играть" },
+        { command: "top", description: "Топ игроков" },
+        { command: "stats", description: "Твоя статистика" },
+      ];
+      const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/setMyCommands`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ commands }),
+      });
+      return new Response(await r.text(), { headers: { "Content-Type": "application/json" } });
+    }
     if (!env.BOT_TOKEN) {
       return new Response("Не задан BOT_TOKEN (npx wrangler secret put BOT_TOKEN)", { status: 500 });
     }
