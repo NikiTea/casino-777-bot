@@ -418,18 +418,26 @@ function buildBot(env: Env): Bot {
     }
   });
 
-  bot.on("message:text", async (ctx) => {
-    const text = (ctx.message.text || "").trim().toLowerCase();
-    if (!text) return;
+  // Игровые триггеры — по отправленным смайликам-играм (message:dice):
+  // 🎰 = казино (выпало 64 = 777 = джекпот), 🎯 = дартс (value 1–6).
+  bot.on("message:dice", async (ctx) => {
+    const dice = ctx.message.dice;
     const user = ctx.from!;
     const chat = ctx.chat!;
 
-    // Триггер 777 на смайлике: «🎰 777» тоже запускает казино
-    if (text.includes("казино") || (text.includes("🎰") && text.includes("777"))) {
-      await startCasino(ctx, env, user, chat);
-    } else if (text.includes("дартс")) {
+    if (dice.emoji === "🎰") {
+      if (dice.value === 64) {
+        // 777 выпало прямо в смайле — джекпот
+        await startCasino(ctx, env, user, chat, true);
+      } else {
+        await ctx.reply(
+          `🎰 Выпало: ${dice.value}. Не 777 — не повезло. Попробуй ещё раз! 🍀`,
+        );
+      }
+    } else if (dice.emoji === "🎯") {
       await startDarts(ctx, env, user, chat);
     }
+    // Для других эмодзи (🎲, ⚽, 🏀) — без реакции, как и раньше.
   });
 
   return bot;
@@ -440,17 +448,21 @@ async function startCasino(
   env: Env,
   user: { id: number; username?: string; first_name: string },
   chat: { id: number },
+  forcedJackpot = false,
 ): Promise<void> {
   await ensurePlayer(env, user.id, user.username || "", user.first_name);
   await bumpSpins(env, user.id);
 
   const { reels, result } = spinSlot();
+  const finalResult = forcedJackpot ? "jackpot" : result;
   const slotLine = reels.join(" ");
   const name = user.username || user.first_name;
 
-  if (result === "jackpot") {
+  if (finalResult === "jackpot") {
+    // При 777 на самом смайле показываем его же в барабанах.
+    const displayLine = forcedJackpot ? "7️⃣ 7️⃣ 7️⃣" : slotLine;
     await ctx.reply(
-      `🎰 ${slotLine}\n\n` +
+      `🎰 ${displayLine}\n\n` +
         `🔥🔥🔥 777! ДЖЕКПОТ! 🔥🔥🔥\n` +
         `🎉 Результаты казино: @${name} выбивает 777!\n` +
         "👇 Выбери ячейку с призом:",
