@@ -1,0 +1,11 @@
+name = "casino-777"
+main = "src/index.ts"
+compatibility_date = "2024-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[kv_namespaces]]
+binding = "STATE"
+id = "6bba4ec843da4efba15f8579ce99af7d"
+
+[vars]
+WORKER_URL = "https://casino-777.nikitea.workers.dev"
