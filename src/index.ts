@@ -64,9 +64,7 @@ function shuffle<T>(arr: T[]): T[] {
 const IDLE_MINUTES = 15;
 const IDLE_MS = IDLE_MINUTES * 60 * 1000;
 
-// Рефералка + приветственный бонус
-const REF_BONUS_INVITER = 50;
-const REF_BONUS_NEW = 25;
+// Приветственный бонус
 const WELCOME_BONUS = 10;
 
 // Экономика
@@ -128,75 +126,7 @@ async function addStars(env: Env, userId: number, stars: number): Promise<Player
   const bonus = p.is_vip ? Math.floor(stars * 1.1) : stars;
   p.stars += bonus;
   await savePlayer(env, p);
-  if (bonus > 0) {
-    await incrKV(env, `top:day:${dayBucket()}:${userId}`, bonus, 2 * 86400);
-    await incrKV(env, `top:week:${weekBucket()}:${userId}`, bonus, 15 * 86400);
-  }
   return p;
-}
-
-function dayBucket(): number { return Math.floor(Date.now() / 86400000); }
-function weekBucket(): number { return Math.floor(Date.now() / (7 * 86400000)); }
-
-async function incrKV(env: Env, key: string, delta: number, ttlSec: number): Promise<void> {
-  const raw = await env.STATE.get(key);
-  const curr = raw ? Number(raw) || 0 : 0;
-  await env.STATE.put(key, String(curr + delta), { expirationTtl: ttlSec });
-}
-
-// ---------------------------------------------------------------------------
-// Топы
-// ---------------------------------------------------------------------------
-
-interface TopEntry { user_id: number; username: string; stars: number; wins: number; }
-
-async function getTop(env: Env, limit = 10): Promise<Player[]> {
-  const list = await env.STATE.list({ prefix: "player:", limit: 500 });
-  const players: Player[] = [];
-  for (const key of list.keys) {
-    const raw = await env.STATE.get(key.name);
-    if (raw) { try { players.push(JSON.parse(raw) as Player); } catch { /* */ } }
-  }
-  players.sort((a, b) => b.stars - a.stars || b.wins - a.wins);
-  return players.slice(0, limit);
-}
-
-async function getTopByPeriod(env: Env, period: "day" | "week" | "all", limit = 10): Promise<TopEntry[]> {
-  if (period === "all") {
-    const players = await getTop(env, limit);
-    return players.map((p) => ({ user_id: p.user_id, username: p.username, stars: p.stars, wins: p.wins }));
-  }
-  const prefix = period === "day" ? `top:day:${dayBucket()}:` : `top:week:${weekBucket()}:`;
-  const list = await env.STATE.list({ prefix, limit: 200 });
-  const out: TopEntry[] = [];
-  for (const key of list.keys) {
-    const userId = Number(key.name.slice(prefix.length));
-    if (!userId) continue;
-    const raw = await env.STATE.get(key.name);
-    const stars = raw ? Number(raw) || 0 : 0;
-    const p = await getPlayer(env, userId);
-    out.push({ user_id: userId, username: p.username, stars, wins: p.wins });
-  }
-  out.sort((a, b) => b.stars - a.stars || b.wins - a.wins);
-  return out.slice(0, limit);
-}
-
-function topPeriodKeyboard(): InlineKeyboard {
-  return new InlineKeyboard()
-    .text("📅 Топ дня", "menu:top:day").text("📆 Топ недели", "menu:top:week").row()
-    .text("🏆 Топ за всё время", "menu:top:all").row()
-    .text("⬅️ В меню", "menu:back");
-}
-
-function formatTop(entries: TopEntry[], title: string): string {
-  if (!entries.length) return `${title}\n━━━━━━━━━━━━━━━━━━━\nПока пусто — стань первым!`;
-  const medals = ["🥇", "🥈", "🥉"];
-  const lines = entries.map((e, i) => {
-    const medal = medals[i] ?? `${i + 1}.`;
-    const name = e.username || `id${e.user_id}`;
-    return `${medal} @${name} — ⭐ ${e.stars} (побед: ${e.wins})`;
-  });
-  return `${title}\n━━━━━━━━━━━━━━━━━━━\n${lines.join("\n")}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -262,9 +192,8 @@ async function claimWelcomeBonus(env: Env, userId: number): Promise<boolean> {
 
 function menuKeyboard(): InlineKeyboard {
   return new InlineKeyboard()
-    .text("🎰 Как играть", "menu:casino").text("🏆 Топ", "menu:top").row()
-    .text("📊 Статистика", "menu:stats").text("📖 Помощь", "menu:help").row()
-    .text("🔗 Пригласить", "menu:ref").text("🛒 Магазин", "menu:shop");
+    .text("🎰 Как играть", "menu:casino").text("📖 Помощь", "menu:help").row()
+    .text("🛒 Магазин", "menu:shop");
 }
 
 // Ячейки ЗАКРЫТЫ — только номера, без подписей призов.
@@ -304,8 +233,6 @@ const HELP_TEXT = ` КАЗИК ТОЯ. ГЛАВНОЕ МЕНЮ 🔹
 🔹 КОМАНДЫ:
 🔹 /start — меню
 🔹 /help — справка
-🔹 /top — топы (день / неделя / всё время)
-🔹 /stats — твоя статистика
 🔹 /buyvip — VIP за ${VIP_PRICE} ⭐ (+10% к выигрышу)
 🔹 /shop — обмен ⭐ на подарки (от ${MIN_WITHDRAW_STARS} ⭐)
 
@@ -384,22 +311,6 @@ function buildBot(env: Env): Bot {
   // ---------- /start ----------
   bot.command("start", async (ctx) => {
     const user = ctx.from!;
-    const payload = ctx.match?.trim();
-
-    if (payload?.startsWith("ref_")) {
-      const referrerId = Number(payload.slice(4));
-      if (referrerId && referrerId !== user.id) {
-        const refKey = `ref:${user.id}`;
-        if (!(await env.STATE.get(refKey))) {
-          await addStars(env, referrerId, REF_BONUS_INVITER);
-          await env.STATE.put(refKey, String(referrerId), { expirationTtl: 365 * 86400 });
-          await addStars(env, user.id, REF_BONUS_NEW);
-          try {
-            await ctx.api.sendMessage(referrerId, `🎉 По твоей ссылке пришёл новый игрок! +${REF_BONUS_INVITER} ⭐`);
-          } catch { /* */ }
-        }
-      }
-    }
 
     const gotBonus = await claimWelcomeBonus(env, user.id);
     const p = await ensurePlayer(env, user.id, user.username || "", user.first_name);
@@ -417,25 +328,6 @@ function buildBot(env: Env): Bot {
   // ---------- /help ----------
   bot.command("help", async (ctx) => {
     await ctx.reply(HELP_TEXT, { reply_markup: menuKeyboard() });
-  });
-
-  // ---------- /top ----------
-  bot.command("top", async (ctx) => {
-    const players = await getTopByPeriod(env, "all");
-    await ctx.reply(formatTop(players, "🏆 ТОП ЗА ВСЁ ВРЕМЯ"), { reply_markup: topPeriodKeyboard() });
-  });
-
-  // ---------- /stats ----------
-  bot.command("stats", async (ctx) => {
-    const user = ctx.from!;
-    const p = await ensurePlayer(env, user.id, user.username || "", user.first_name);
-    const winrate = p.spins ? Math.round((p.wins / p.spins) * 100) : 0;
-    const status = p.is_vip ? "VIP" : "ОБЫЧНЫЙ ИГРОК";
-    await ctx.reply(
-      `📊 ТВОЯ СТАТИСТИКА\n━━━━━━━━━━━━━━━━━━━\n` +
-        `⭐ Звёзды: ${p.stars}\n🎰 Игр: ${p.spins}\n` +
-        `🏆 Побед: ${p.wins} (${winrate}%)\n🛡 Статус: ${status}`,
-    );
   });
 
   // ---------- /buyvip ----------
@@ -523,41 +415,6 @@ function buildBot(env: Env): Bot {
         await ctx.answerCallbackQuery();
 
         if (a === "help") { await ctx.reply(HELP_TEXT, { reply_markup: menuKeyboard() }); return; }
-
-        if (a === "top") {
-          const period = (b ?? "all") as "day" | "week" | "all";
-          const players = await getTopByPeriod(env, period);
-          const title = period === "day" ? "📅 ТОП ДНЯ" : period === "week" ? "📆 ТОП НЕДЕЛИ" : "🏆 ТОП ЗА ВСЁ ВРЕМЯ";
-          const text = formatTop(players, title);
-          try { await ctx.editMessageText(text, { reply_markup: topPeriodKeyboard() }); }
-          catch { await ctx.reply(text, { reply_markup: topPeriodKeyboard() }); }
-          return;
-        }
-
-        if (a === "stats") {
-          const user = ctx.from!;
-          const p = await ensurePlayer(env, user.id, user.username || "", user.first_name);
-          const winrate = p.spins ? Math.round((p.wins / p.spins) * 100) : 0;
-          const status = p.is_vip ? "VIP" : "ОБЫЧНЫЙ ИГРОК";
-          const text =
-            `📊 ТВОЯ СТАТИСТИКА\n━━━━━━━━━━━━━━━━━━━\n` +
-            `⭐ Звёзды: ${p.stars}\n🎰 Игр: ${p.spins}\n` +
-            `🏆 Побед: ${p.wins} (${winrate}%)\n🛡 Статус: ${status}`;
-          try { await ctx.editMessageText(text, { reply_markup: menuKeyboard() }); }
-          catch { await ctx.reply(text, { reply_markup: menuKeyboard() }); }
-          return;
-        }
-
-        if (a === "ref") {
-          const botInfo = await ctx.api.getMe();
-          const link = `https://t.me/${botInfo.username}?start=ref_${ctx.from!.id}`;
-          await ctx.reply(
-            `🔗 Твоя реферальная ссылка:\n${link}\n\n` +
-              `За нового игрока: +${REF_BONUS_INVITER} ⭐ тебе и +${REF_BONUS_NEW} ⭐ ему.`,
-            { reply_markup: menuKeyboard() },
-          );
-          return;
-        }
 
         if (a === "shop") {
           await ctx.reply(
@@ -748,34 +605,6 @@ function getHandler(env: Env) {
 export async function scheduled(event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
   const bot = new Bot(env.BOT_TOKEN);
 
-  if (event.cron === "0 0 * * *") {
-    const yesterdayBucket = dayBucket() - 1;
-    const prefix = `top:day:${yesterdayBucket}:`;
-    const list = await env.STATE.list({ prefix, limit: 100 });
-    const entries: { userId: number; stars: number }[] = [];
-    for (const key of list.keys) {
-      const userId = Number(key.name.slice(prefix.length));
-      const raw = await env.STATE.get(key.name);
-      const stars = raw ? Number(raw) : 0;
-      if (userId && stars > 0) entries.push({ userId, stars });
-    }
-    entries.sort((a, b) => b.stars - a.stars);
-    const top3 = entries.slice(0, 3);
-    if (top3.length) {
-      const lines = await Promise.all(top3.map(async (e, i) => {
-        const p = await getPlayer(env, e.userId);
-        const name = p.username ? `@${p.username}` : p.first_name || `id${e.userId}`;
-        return `${["🥇","🥈","🥉"][i]} ${name} — ⭐ ${e.stars}`;
-      }));
-      const chatIds = await getActiveChats(env);
-      for (const chatId of chatIds) {
-        try {
-          await bot.api.sendMessage(chatId, `🏆 ИТОГИ ДНЯ\n━━━━━━━━━━━━━━━━━━━\n${lines.join("\n")}\n\nНовый день — новые шансы! 🎰`);
-        } catch { /* */ }
-      }
-    }
-  }
-
   if (event.cron === "*/15 * * * *") {
     const now = Date.now();
     const chatIds = await getActiveChats(env);
@@ -813,8 +642,6 @@ export default {
       const commands = [
         { command: "start", description: "Главное меню" },
         { command: "help", description: "Как играть" },
-        { command: "top", description: "Топ игроков" },
-        { command: "stats", description: "Твоя статистика" },
         { command: "buyvip", description: "Купить VIP" },
         { command: "shop", description: "Магазин призов" },
         { command: "give", description: "Выдать звёзды (владелец)" },
